@@ -125,6 +125,10 @@ class Root(Tk):
         self.start_button.config(state=tk.DISABLED)
         self.end_button.config(state=tk.NORMAL)
 
+        #Send monitor signal
+        monitor_sig = {"type":"monitoring"}
+        self.s.sendall(json.dumps(monitor_sig).encode('utf-8'))
+
         #Call update
         self.update_data()
 
@@ -133,31 +137,42 @@ class Root(Tk):
             
             #Retreive data from server
             try:
-                data = self.s.recv(1024).decode("ascii")
-                record = json.loads(data)
+                data = self.s.recv(1024)
+                if not data:
+                    print("Server closed connection")
+                    self.end_connection()
+                    return
+                msg = json.loads(data.decode('utf-8'))
+                msg_type = msg.get("type")
+                payload = msg.get("payload")
+
             except socket.timeout:
                 self.after(100,self.update_data)
                 return
 
 
             #Update Widgets
-            self.id_label.config(text=f"Device ID: {record['device_id']}", font=("Arial", 12))
-            self.name_label.config(text=f"Appliance Name: {record['appliance_name']}", font=("Arial", 12))
-            self.time_label.config(text=f"Timestamp: {record['timestamp']}", font=("Arial", 12))
-            self.seq_label.config(text=f"Sequence: {record['sequence']}", font=("Arial", 12))
-            self.surf_label.config(text=f"Surface Temperature: {round(record['readings']['surface_temperature_c'],2)}\u00B0C", font=("Arial", 12))
-            self.amb_label.config(text=f"Ambient Temerature: {round(record['readings']['ambient_temperature_c'],2)}\u00B0C", font=("Arial", 12))
-            self.humid_label.config( text=f"Humidity: {round(record['readings']['humidity_pct'],2)}%", font=("Arial", 12))
-            self.vib_label.config(text=f"Vibration (rms): {round(record['readings']['vibration_rms_m_s2'],2)} m/s\u00b2", font=("Arial", 12))
-            self.sound_label.config(text=f"Sound: {round(record['readings']['sound_rms'],3)} dB", font=("Arial", 12))
-            self.door_state_label.config(text=f"Door State: {record['readings']['door_state']}", font=("Arial", 12))
-            self.temp_probe_label.config(text=f"Temperature Probe: {record['sensor_status']['temperature_probe']}", font=("Arial", 12))
-            self.env_label.config(text=f"Enviornment: {record['sensor_status']['enviornment']}", font=("Arial", 12))
-            self.imu_label.config(text=f"IMU: {record['sensor_status']['imu']}", font=("Arial", 12))
-            self.mic_label.config(text=f"Microphone: {record['sensor_status']['microphone']}", font=("Arial", 12))
-            self.door_label.config(text=f"Door: {record['sensor_status']['door']}", font=("Arial", 12))
-            self.activity_label.config(text=f"Activity State: {record['activity_state']}", font=("Arial", 12))
-            self.alerts_label.config(text=f"Alerts: {record['alerts']}", font=("Arial", 12))
+            self.id_label.config(text=f"Device ID: {payload['device_id']}", font=("Arial", 12))
+            self.name_label.config(text=f"Appliance Name: {payload['appliance_type']}", font=("Arial", 12))
+            self.time_label.config(text=f"Timestamp: {payload['timestamp']}", font=("Arial", 12))
+            self.seq_label.config(text=f"Sequence: {payload['sequence']}", font=("Arial", 12))
+            self.surf_label.config(text=f"Surface Temperature: {round(payload['readings']['surface_temperature_c'],2)}\u00B0C", font=("Arial", 12))
+            self.amb_label.config(text=f"Ambient Temerature: {round(payload['readings']['ambient_temperature_c'],2)}\u00B0C", font=("Arial", 12))
+            self.humid_label.config( text=f"Humidity: {round(payload['readings']['humidity_pct'],2)}%", font=("Arial", 12))
+            self.vib_label.config(text=f"Vibration (rms): {round(payload['readings']['vibration_rms_m_s2'],2)} m/s\u00b2", font=("Arial", 12))
+            self.sound_label.config(text=f"Sound: {round(payload['readings']['sound_rms'],3)} dB", font=("Arial", 12))
+            self.door_state_label.config(text=f"Door State: {payload['readings']['door_state']}", font=("Arial", 12))
+            self.temp_probe_label.config(text=f"Temperature Probe: {payload['sensor_status']['temperature_probe']}", font=("Arial", 12))
+            self.env_label.config(text=f"Enviornment: {payload['sensor_status']['enviornment']}", font=("Arial", 12))
+            self.imu_label.config(text=f"IMU: {payload['sensor_status']['imu']}", font=("Arial", 12))
+            self.mic_label.config(text=f"Microphone: {payload['sensor_status']['microphone']}", font=("Arial", 12))
+            self.door_label.config(text=f"Door: {payload['sensor_status']['door']}", font=("Arial", 12))
+            self.activity_label.config(text=f"Activity State: {payload['activity_state']}", font=("Arial", 12))
+            self.alerts_label.config(text=f"Alerts: {payload['alerts']}", font=("Arial", 12))
+
+            #Send monitor signal
+            monitor_sig = {"type":"monitoring"}
+            self.s.sendall(json.dumps(monitor_sig).encode('utf-8'))
    
             #Call update again after 3 seconds
             root.after(3000,self.update_data)

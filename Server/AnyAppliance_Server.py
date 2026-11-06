@@ -23,33 +23,54 @@ while True:
             print(f"Connection established from: {addr}")
             while True:
 
-                msg = {
-                    "device_id": "anyappliance_01",
-                    "appliance_name": "Washing Machine",
-                    "timestamp": "2026-10-27T10:30:00",
-                    "sequence": 125,
-                    "readings":{
-                        "surface_temperature_c": random.uniform(27.0,32.0),
-                        "ambient_temperature_c": random.uniform(22.0,24.5),
-                        "humidity_pct": random.uniform(45.0,49.0),
-                        "vibration_rms_m_s2": random.uniform(0.30,0.40),
-                        "sound_rms": random.uniform(0.015,0.020),
-                        "door_state": "closed"
-                    },
-                    "sensor_status":{
-                        "temperature_probe": True,
-                        "enviornment": True,
-                        "imu": True,
-                        "microphone": True,
-                        "door": True,
-                    },
-                    "activity_state": "vibration_detected",
-                    "alerts": "none"
-                }
+                #Check connection socket
+                data = conn.recv(1024)
+                if not data:
+                    break
 
-                #Send Reading Results to Client
-                print(f"Message sent.\nSurface Temperature: {msg["readings"]["surface_temperature_c"]}")
-                conn.sendall(json.dumps(msg).encode("ascii"))
+                #Decode the JSON message
+                message = json.loads(data.decode('utf-8'))
+                msg_type = message.get("type")
+                payload = message.get("payload")
+
+                #Execute service depending on message type
+                match msg_type:
+
+                    #User Inputs 
+                    case "appliance_type":
+                        pass
+
+                    #Applicance is actively being monitored
+                    case "monitoring":
+                        msg = {
+                            "type": "monitoring",
+                            "payload":{
+                                "device_id": "anyappliance_01",
+                                "appliance_type": "Washing Machine",
+                                "timestamp": "2026-10-27T10:30:00",
+                                "sequence": 125,
+                                "readings":{
+                                    "surface_temperature_c": random.uniform(27.0,32.0),
+                                    "ambient_temperature_c": random.uniform(22.0,24.5),
+                                    "humidity_pct": random.uniform(45.0,49.0),
+                                    "vibration_rms_m_s2": random.uniform(0.30,0.40),
+                                    "sound_rms": random.uniform(0.015,0.020),
+                                    "door_state": "closed"
+                                },
+                                "sensor_status":{
+                                    "temperature_probe": True,
+                                    "enviornment": True,
+                                    "imu": True,
+                                    "microphone": True,
+                                    "door": True,
+                                },
+                                "activity_state": "vibration_detected",
+                                "alerts": "none"
+                            }
+                        }
+                        #Send Reading Results to Client
+                        print(f"Message sent.\nSurface Temperature: {msg["payload"]["readings"]["surface_temperature_c"]}")
+                        conn.sendall(json.dumps(msg).encode("utf-8"))
 
                 # Wait for 3 seconds before sending the next reading
                 time.sleep(3)
