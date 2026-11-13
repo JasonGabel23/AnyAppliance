@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#eeeeef">
+  <title>AnyAppliance</title>
+  <link rel="stylesheet" href="styles.css?v=repair1">
+  <script src="app.js?v=repair1" defer></script>
+</head>
+
+<body>
+  <div class="app">
+    <header class="topbar">
+      <a class="brand" href="./" aria-label="AnyAppliance home">
+        <span class="brand-mark" aria-hidden="true">∿</span>
+        <span>AnyAppliance</span>
+      </a>
+
+      <nav class="navigation" aria-label="Main navigation">
+        <button class="nav-button active" aria-current="page">
+          Overview
+        </button>
+        <button class="nav-button" disabled>Sensors</button>
+        <button class="nav-button" disabled>Alerts</button>
+        <button class="nav-button" disabled>Connection</button>
+      </nav>
+
+      <span class="mode-badge">UI PREVIEW</span>
+    </header>
+
+    <main>
+      <section class="page-heading">
+        <div>
+          <h1>A smarter view of everyday.</h1>
+          <p id="page-subtitle">Washing Machine · Appliance profile</p>
+        </div>
+        <span class="connection-label">
+          <span class="status-dot"></span>
+          Backend not connected
+        </span>
+      </section>
+
+      <section class="overview-grid" aria-label="Appliance overview">
+        <button
+          class="appliance-card"
+          id="open-selector"
+          aria-haspopup="dialog"
+        >
+          <span class="eyebrow">YOUR APPLIANCE</span>
+
+          <span class="appliance-main">
+            <span>
+              <span class="appliance-name" id="appliance-name">
+                Washing Machine
+              </span>
+              <span class="appliance-status">Waiting for readings</span>
+            </span>
+
+            <svg
+              class="appliance-icon"
+              viewBox="0 0 100 120"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <rect x="14" y="8" width="72" height="104" rx="14"/>
+              <path d="M14 32H86"/>
+              <path d="M25 20H42"/>
+              <circle cx="73" cy="20" r="2" fill="currentColor"/>
+              <circle cx="50" cy="70" r="25"/>
+              <circle cx="50" cy="70" r="18"/>
+              <path d="M33 72C43 59 55 87 67 71"/>
+            </svg>
+          </span>
+
+          <span class="appliance-footer">
+            <span>Select appliance</span>
+            <span aria-hidden="true">↗</span>
+          </span>
+        </button>
+
+        <article class="metric-card">
+          <h2>Surface temperature</h2>
+          <p class="metric-value">— <span>°C</span></p>
+          <p class="metric-caption">External probe</p>
+        </article>
+
+        <article class="metric-card">
+          <h2>Humidity</h2>
+          <p class="metric-value">— <span>%</span></p>
+          <p class="metric-caption">Surrounding air</p>
+        </article>
+
+        <article class="metric-card">
+          <h2>Vibration</h2>
+          <p class="metric-value">— <span>m/s²</span></p>
+          <p class="metric-caption">RMS acceleration</p>
+        </article>
+
+        <article class="metric-card">
+          <h2>Sound level</h2>
+          <p class="metric-value">—</p>
+          <p class="metric-caption">Relative RMS amplitude</p>
+        </article>
+      </section>
+
+      <section class="bottom-grid">
+        <article class="trend-card">
+          <div class="card-heading">
+            <h2>Vibration trend</h2>
+            <span>Last 60 seconds</span>
+          </div>
+
+          <div class="chart-placeholder">
+            <span>Your readings will appear here</span>
+          </div>
+
+          <div class="chart-axis">
+            <span>−60s</span>
+            <span>−30s</span>
+            <span>Now</span>
+          </div>
+        </article>
+
+        <article class="summary-card">
+          <span class="eyebrow">SYSTEM STATUS</span>
+          <h2>Ready for the first signal.</h2>
+          <p>
+            Your dashboard is ready. Next, we’ll connect the
+            sample data and bring each sensor card to life.
+          </p>
+          <span class="summary-note">DISPLAY PI · VERSION 1</span>
+        </article>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>ANYAPPLIANCE V1</span>
+      <span>Everyday appliances. A little more insight.</span>
+    </footer>
+  </div>
+
+  <dialog id="appliance-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-heading">
+      <div>
+        <p class="eyebrow">MAKE IT YOURS</p>
+        <h2 id="dialog-title">Select an appliance</h2>
+      </div>
+
+      <button
+        class="close-button"
+        id="close-selector"
+        aria-label="Close appliance selector"
+      >×</button>
+    </div>
+
+    <p class="dialog-description">
+      Choose a profile for this preview.
+      Live device selection comes with the network connection.
+    </p>
+
+    <div class="appliance-options">
+      <button class="appliance-option" data-name="Washing Machine">
+        Washing Machine <span aria-hidden="true">↗</span>
+      </button>
+      <button class="appliance-option" data-name="Dryer">
+        Dryer <span aria-hidden="true">↗</span>
+      </button>
+      <button class="appliance-option" data-name="Dishwasher">
+        Dishwasher <span aria-hidden="true">↗</span>
+      </button>
+      <button class="appliance-option" data-name="Refrigerator">
+        Refrigerator <span aria-hidden="true">↗</span>
+      </button>
+    </div>
+  </dialog>
+</body>
+</html>
