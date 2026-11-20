@@ -249,7 +249,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--mic', default='plughw:CARD=Device,DEV=0')
     parser.add_argument('--bme-address', type=lambda x:int(x,0), default=0x77)
-    parser.add_argument('--host', default='127.0.0.1')
+    parser.add_argument('--host', default='0.0.0.0')
     parser.add_argument('--port', type=int, default=8000)
     args = parser.parse_args()
     # Prevent two copies of this package opening the same sensors/mic.
@@ -267,7 +267,7 @@ def main():
                            (runtime.probe,()),(runtime.imu,()),(runtime.microphone,(args.mic,))]:
         t = threading.Thread(target=target,args=params,daemon=True)
         t.start(); workers.append(t)
-    print(f'Open http://127.0.0.1:{args.port} on the Pi.\nSaving data: {folder}\nCtrl+C stops.', flush=True)
+    print(f'Open http://{args.host}:{args.port} on the Device.\nSaving data: {folder}\nCtrl+C stops.', flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
