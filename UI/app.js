@@ -336,6 +336,8 @@ showPage(currentPage);
 // DEMO DATA — simulated locally, no networking Pi needed
 // =====================================================
 
+// Added: keep the original demo available, but pause it in live mode.
+if (window.ANYAPPLIANCE_LIVE !== true) {
 (() => {
   let sequence = 0;
   let previousAppliance = "";
@@ -568,3 +570,5 @@ showPage(currentPage);
   updateDemo();
   setInterval(updateDemo, 1000);
 })();
+
+} // End live-mode guard

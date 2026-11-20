@@ -1,0 +1,11 @@
+/* Additions for live capture only. Original styles.css is unchanged. */
+.live-mode .capture-controls {margin-top:18px;padding:16px;border:1px solid #d4d4d8;border-radius:14px;background:#fafafa;flex-shrink:0;}
+.live-mode .capture-controls p {margin:8px 0;font-size:14px;}
+.live-mode .capture-controls small {display:block;overflow-wrap:anywhere;}
+.live-mode .stage-buttons {display:flex;flex-wrap:wrap;gap:8px;margin:12px 0;}
+.live-mode .stage-buttons button {padding:10px 15px;border:1px solid #aaa;border-radius:8px;background:#fff;color:#222;cursor:pointer;text-transform:capitalize;}
+.live-mode .stage-buttons button[aria-pressed="true"] {background:#34343e;color:#fff;}
+.live-mode body {overflow:auto !important;}
+.live-mode .appliance-card:disabled {opacity:1;color:inherit;cursor:default;}
+.live-mode .app {height:auto;min-height:100dvh;grid-template-rows:auto auto auto;}
+.live-mode .view-panel {min-height:280px;}
