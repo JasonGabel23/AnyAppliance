@@ -7,7 +7,7 @@ from xgboost import XGBClassifier
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
 
 def main():
-    # Load your collected, labeled sensor data
+    # Load collected, labeled sensor data
     data = pd.read_csv("../DataSets/dryer_data.csv")
 
     # Features = your sensor readings, label = the state you tagged during collection
@@ -18,7 +18,7 @@ def main():
         x, y, test_size=0.3, random_state=42, stratify=y  # stratify keeps class balance in both splits
     )
 
-    # Random Forest (your primary model)
+    # Random Forest
     rf = RandomForestClassifier(n_estimators=100, max_depth=10, random_state=42)
     rf.fit(x_train, y_train)
     rf_pred = rf.predict(x_test)
@@ -27,7 +27,7 @@ def main():
     print(classification_report(y_test, rf_pred))
     print(confusion_matrix(y_test, rf_pred))
 
-    # Feature importance — good for your poster
+    # Feature importance
     importances = pd.Series(rf.feature_importances_, index=x.columns).sort_values(ascending=False)
     print(importances)
 

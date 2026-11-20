@@ -6,7 +6,7 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
 
 def main():
-    # Load your collected, labeled sensor data
+    # Load collected, labeled sensor data
     data = pd.read_csv("../DataSets/washer_data.csv")
 
     # Features = your sensor readings, label = the state you tagged during collection
@@ -26,7 +26,7 @@ def main():
     print(classification_report(y_test, rf_pred))
     print(confusion_matrix(y_test, rf_pred))
 
-    # Feature importance — good for your poster
+    # Feature importance
     importances = pd.Series(rf.feature_importances_, index=x.columns).sort_values(ascending=False)
     print(importances)
 
