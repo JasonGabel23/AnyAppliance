@@ -246,6 +246,12 @@ function updateAppliance() {
   animateIn($(".appliance-main"));
 }
 
+// The live collector applies the browser choice only after the Pi accepts it.
+window.applySelectedAppliance = (name) => {
+  selectedAppliance = name;
+  updateAppliance();
+};
+
 // Show matching illustrations inside the selector too.
 options.forEach((option) => {
   const name = option.dataset.name;
@@ -257,6 +263,13 @@ options.forEach((option) => {
   `;
 
   option.addEventListener("click", () => {
+    if (window.ANYAPPLIANCE_LIVE === true) {
+      window.dispatchEvent(new CustomEvent("appliance-selection-requested", {
+        detail: {name}
+      }));
+      dialog.close();
+      return;
+    }
     selectedAppliance = name;
     updateAppliance();
     dialog.close();

@@ -1,0 +1,7 @@
+AI/artifacts/
+DataSets/washer/
+DataSets/dryer/
+DataSets/diagnostics/
+.collector.lock
+__pycache__/
+*.py[cod]

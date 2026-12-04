@@ -2,15 +2,23 @@
 """Real sensor collector, CSV logger and same-origin browser API. No simulated values."""
 import argparse, array, csv, functools, json, math, os, pathlib, subprocess
 import sys, threading, time, uuid
+from collections import deque
 from datetime import datetime, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-LABELS = ('unlabeled', 'idle', 'fill', 'wash', 'rinse', 'drain', 'spin', 'finished')
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from Common.appliances import PROFILES, profile
+from Common.features import FEATURES, reading_features
+
 FIELDS = {'temperature_probe': ('surface_temperature_c',),
           'environment': ('ambient_temperature_c', 'humidity_pct', 'pressure_hpa'),
           'imu': ('vibration_rms_m_s2', 'imu_samples'),
           'microphone': ('sound_rms', 'sound_dbfs', 'audio_clipping_pct')}
+MODEL_ROOT = ROOT/'AI'/'artifacts'
 
 def utc():
     return datetime.now(timezone.utc).isoformat(timespec='milliseconds')
@@ -31,23 +39,112 @@ def sound(data):
             'audio_clipping_pct': 100*sum(abs(v)>=32760 for v in values)/len(values)}
 
 class Runtime:
-    def __init__(self, output):
+    def __init__(self, output_root, appliance_type='washer'):
         self.stop = threading.Event()
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.i2c_lock = threading.Lock()
+        self.output_root = output_root
+        self.diagnostics_root = output_root/'diagnostics'
+        self.diagnostics_root.mkdir(parents=True, exist_ok=True)
         self.values = {}
         self.updated = {}
         self.errors = {k: 'Waiting for first reading' for k in FIELDS}
+        profile(appliance_type)
+        self.appliance_type = appliance_type
         self.label = 'unlabeled'
         self.sequence = 0
         self.latest = None
         self.audio_process = None
-        self.output = output
-        output.mkdir(parents=True, exist_ok=False)
-        self.events_file = (output/'labels.csv').open('w', newline='', buffering=1)
+        self.history = deque(maxlen=5)
+        self.anomaly_streak = 0
+        self.last_stage = None
+        self.model_bundle = None
+        self.model_error = None
+        self._open_session()
+        self._load_model()
+
+    def _open_session(self):
+        session_id = f"{self.appliance_type}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        self.output = self.output_root/self.appliance_type/session_id
+        self.output.mkdir(parents=True, exist_ok=False)
+        self.session_id = session_id
+        self.events_file = (self.output/'labels.csv').open('w', newline='', buffering=1)
         self.events = csv.writer(self.events_file)
         self.events.writerow(['timestamp', 'label'])
         self.events.writerow([utc(), self.label])
+        self.acceleration_file = (self.output/'acceleration.csv').open('w', newline='', buffering=1)
+        self.acceleration = csv.writer(self.acceleration_file)
+        self.acceleration.writerow(['timestamp', 'monotonic_s', 'x_g', 'y_g', 'z_g'])
+        columns = ['timestamp', 'sequence', 'session', 'label']
+        columns += [field for names in FIELDS.values() for field in names]
+        columns += list(FIELDS)
+        columns += ['door_state', 'door']
+        self.readings_file = (self.output/'readings.csv').open('w', newline='', buffering=1)
+        self.readings_writer = csv.DictWriter(self.readings_file, fieldnames=columns)
+        self.readings_writer.writeheader()
+
+    def _close_session(self):
+        # Flush each file before a washer/dryer switch ends this recording.
+        for stream in (self.events_file, self.acceleration_file, self.readings_file):
+            if not stream.closed:
+                stream.flush()
+                os.fsync(stream.fileno())
+                stream.close()
+
+    def _load_model(self):
+        artifact = MODEL_ROOT/f'{self.appliance_type}.joblib'
+        self.model_bundle = None
+        self.model_error = None
+        if not artifact.is_file():
+            return
+        try:
+            import joblib
+            bundle = joblib.load(artifact)
+            if (bundle.get('appliance_type') != self.appliance_type
+                    or bundle.get('feature_names') != list(FEATURES)):
+                raise ValueError('The model features do not match the live sensor readings')
+            self.model_bundle = bundle
+        except Exception as error:
+            self.model_error = str(error)
+            print(f'{self.appliance_type} model unavailable: {error}', flush=True)
+
+    def set_appliance(self, appliance_type):
+        # The browser choice controls which labels and trained bundle the Pi uses.
+        profile(appliance_type)
+        with self.lock:
+            if appliance_type != self.appliance_type:
+                self._close_session()
+                self.appliance_type = appliance_type
+                self.label = 'unlabeled'
+                self.values.clear()
+                self.updated.clear()
+                self.errors = {name: 'Waiting for first reading' for name in FIELDS}
+                self.history.clear()
+                self.anomaly_streak = 0
+                self.last_stage = None
+                self.latest = None
+                self._open_session()
+            self._load_model()
+            return {'appliance_type': self.appliance_type,
+                    'display_name': profile(self.appliance_type)['display_name'],
+                    'labels': list(profile(self.appliance_type)['labels']),
+                    'session': self.session_id,
+                    'model_status': self.model_status()}
+
+    def model_status(self):
+        if self.model_error:
+            return 'error'
+        if not self.model_bundle:
+            return 'not trained'
+        has_classifier = self.model_bundle.get('stage_model') is not None
+        has_detector = bool(self.model_bundle.get('anomaly_models'))
+        if has_classifier and has_detector:
+            return 'ready'
+        if has_classifier:
+            return 'stage model only'
+        if has_detector:
+            return 'anomaly model only'
+        return 'not trained'
 
     def update(self, sensor, values):
         if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in values.values()):
@@ -66,49 +163,104 @@ class Runtime:
             self.updated.pop(sensor, None)
 
     def set_label(self, label):
-        if label not in LABELS:
-            raise ValueError('Unknown label')
         with self.lock:
+            if label not in profile(self.appliance_type)['labels']:
+                raise ValueError('Unknown label for selected appliance')
             self.events.writerow([utc(), label])
             self.events_file.flush()
             self.label = label
 
+    def record_acceleration(self, timestamp, monotonic_s, xyz):
+        with self.lock:
+            self.acceleration.writerow([timestamp, monotonic_s, *xyz])
+
     def packet(self):
         with self.lock:
-            status, readings = {}, {}
-            for sensor, fields in FIELDS.items():
-                good = time.monotonic()-self.updated.get(sensor, -1e9) < 5
-                status[sensor] = 'ok' if good else 'unavailable'
-                readings.update({f: self.values.get(f) if good else None for f in fields})
-            readings['door_state'] = 'unknown'
-            status['door'] = 'not_connected'
-            self.sequence += 1
-            return {'device_id': 'anyappliance_01', 'appliance_type': 'Washing Machine',
-                    'timestamp': utc(), 'sequence': self.sequence,
-                    'readings': readings, 'sensor_status': status,
-                    'activity_state': 'not_classified', 'manual_label': self.label,
-                    'alerts': [f'{k}: {self.errors.get(k, "stale readings")}'
-                               for k,v in status.items() if v == 'unavailable'],
-                    'session': self.output.name, 'classification_enabled': False}
+            return self.latest
+
+    def _make_packet(self):
+        status, readings = {}, {}
+        for sensor, fields in FIELDS.items():
+            good = time.monotonic()-self.updated.get(sensor, -1e9) < 5
+            status[sensor] = 'ok' if good else 'unavailable'
+            readings.update({f: self.values.get(f) if good else None for f in fields})
+        readings['door_state'] = self.values.get('door_state', 'unknown')
+        status['door'] = 'display_only'
+        sample = {name: readings.get(name) for name in FEATURES}
+        sample = reading_features(sample)
+        if sample is None:
+            self.history.clear()
+        else:
+            self.history.append(sample)
+
+        stage = 'not trained'
+        anomaly_status = 'not trained' if self.model_bundle is None else 'warming up'
+        anomaly_score = None
+        anomaly_alert = None
+        stage_model = self.model_bundle.get('stage_model') if self.model_bundle else None
+        if stage_model is not None and sample is not None:
+            import pandas as pd
+            model_input = pd.DataFrame([sample], columns=self.model_bundle['feature_names'])
+            prediction = stage_model.predict(model_input)[0]
+            if self.model_bundle.get('model_kind') == 'xgboost':
+                stage = self.model_bundle['stage_labels'][int(prediction)]
+            else:
+                stage = str(prediction)
+        elif self.model_bundle and len(self.model_bundle.get('stage_labels', [])) == 1:
+            stage = self.model_bundle['stage_labels'][0]
+        has_stage_model = False
+        if self.model_bundle:
+            has_stage_model = (stage_model is not None
+                               or len(self.model_bundle.get('stage_labels', [])) == 1)
+        if self.model_bundle and self.history and has_stage_model:
+            detector = self.model_bundle['anomaly_models'].get(stage)
+            if detector is not None:
+                detector_input = [[self.history[-1][name] for name in FEATURES]]
+                anomaly_score = float(detector.decision_function(detector_input)[0])
+                if stage != self.last_stage:
+                    self.anomaly_streak = 0
+                    self.last_stage = stage
+                if detector.predict(detector_input)[0] < 0:
+                    self.anomaly_streak += 1
+                else:
+                    self.anomaly_streak = 0
+                anomaly_status = 'anomaly' if self.anomaly_streak >= 3 else ('suspected' if self.anomaly_streak else 'normal')
+                if anomaly_status == 'anomaly':
+                    anomaly_alert = f'Unusual {self.appliance_type} reading during {stage}'
+            else:
+                anomaly_status = 'not trained for this stage'
+        self.sequence += 1
+        alerts = [f'{name}: {self.errors.get(name, "stale readings")}'
+                  for name, health in status.items() if health == 'unavailable']
+        if anomaly_alert:
+            alerts.append(anomaly_alert)
+        return {'device_id': 'anyappliance_01',
+                'appliance_type': self.appliance_type,
+                'display_name': profile(self.appliance_type)['display_name'],
+                'timestamp': utc(), 'sequence': self.sequence,
+                'readings': readings, 'sensor_status': status,
+                'activity_state': stage, 'manual_label': self.label,
+                'anomaly_status': anomaly_status, 'anomaly_score': anomaly_score,
+                'model_status': self.model_status(), 'alerts': alerts,
+                'session': self.session_id,
+                'labels': list(profile(self.appliance_type)['labels']),
+                'classification_enabled': stage_model is not None}
 
     def logger(self):
-        columns = ['timestamp','sequence','session','label'] + [f for fs in FIELDS.values() for f in fs] + list(FIELDS)
-        with (self.output/'readings.csv').open('w', newline='', buffering=1) as f:
-            writer = csv.DictWriter(f, fieldnames=columns)
-            writer.writeheader()
-            while not self.stop.is_set():
-                packet = self.packet()
-                writer.writerow({'timestamp': packet['timestamp'], 'sequence': packet['sequence'],
-                     'session': packet['session'], 'label': packet['manual_label'],
-                     **{k:v for k,v in packet['readings'].items() if k != 'door_state'},
-                     **{k:v for k,v in packet['sensor_status'].items() if k != 'door'}})
-                f.flush()
+        while not self.stop.is_set():
+            with self.lock:
+                packet = self._make_packet()
+                row = {'timestamp': packet['timestamp'], 'sequence': packet['sequence'],
+                       'session': packet['session'], 'label': packet['manual_label'],
+                       **packet['readings'], **packet['sensor_status']}
+                self.readings_writer.writerow(row)
+                self.readings_file.flush()
                 if packet['sequence'] % 10 == 0:
-                    os.fsync(f.fileno())
-                with self.lock:
-                    self.latest = packet
-                self.stop.wait(1)
-            os.fsync(f.fileno())
+                    os.fsync(self.readings_file.fileno())
+                self.latest = packet
+            self.stop.wait(1)
+        with self.lock:
+            self._close_session()
 
     def bme(self, address):
         while not self.stop.is_set():
@@ -150,42 +302,38 @@ class Runtime:
             self.stop.wait(1)
 
     def imu(self):
-        with (self.output/'acceleration.csv').open('w', newline='', buffering=1) as f:
-            writer = csv.writer(f)
-            writer.writerow(['timestamp','monotonic_s','x_g','y_g','z_g'])
-            while not self.stop.is_set():
-                try:
-                    from sense_hat import SenseHat
+        while not self.stop.is_set():
+            try:
+                from sense_hat import SenseHat
+                with self.i2c_lock:
+                    sensor = SenseHat()
+                    sensor.set_imu_config(False, False, True)
+                samples, start = [], time.monotonic()
+                while not self.stop.is_set():
+                    tick = time.monotonic()
                     with self.i2c_lock:
-                        sensor = SenseHat()
-                        sensor.set_imu_config(False, False, True)
-                    samples, start = [], time.monotonic()
-                    while not self.stop.is_set():
-                        tick = time.monotonic()
-                        with self.i2c_lock:
-                            a = sensor.get_accelerometer_raw()
-                        xyz = tuple(a[k] for k in ('x','y','z'))
-                        if not all(math.isfinite(v) for v in xyz):
-                            raise RuntimeError('Invalid acceleration')
-                        samples.append(xyz)
-                        writer.writerow([utc(), tick, *xyz])
-                        if tick-start >= 1:
-                            if len(samples) < 10:
-                                raise RuntimeError('Too few acceleration samples')
-                            self.update('imu', {'vibration_rms_m_s2': vibration(samples), 'imu_samples': len(samples)})
-                            samples, start = [], tick
-                            f.flush()
-                        self.stop.wait(max(0, .02-(time.monotonic()-tick)))
-                except Exception as e:
-                    self.fail('imu', e)
-                    self.stop.wait(3)
+                        a = sensor.get_accelerometer_raw()
+                    xyz = tuple(a[k] for k in ('x','y','z'))
+                    if not all(math.isfinite(v) for v in xyz):
+                        raise RuntimeError('Invalid acceleration')
+                    samples.append(xyz)
+                    self.record_acceleration(utc(), tick, xyz)
+                    if tick-start >= 1:
+                        if len(samples) < 10:
+                            raise RuntimeError('Too few acceleration samples')
+                        self.update('imu', {'vibration_rms_m_s2': vibration(samples), 'imu_samples': len(samples)})
+                        samples, start = [], tick
+                    self.stop.wait(max(0, .02-(time.monotonic()-tick)))
+            except Exception as e:
+                self.fail('imu', e)
+                self.stop.wait(3)
 
     def microphone(self, device):
         while not self.stop.is_set():
             p = None
             try:
                 # ALSA plug converts supported hardware format to 16 kHz mono PCM.
-                with (self.output/'microphone.log').open('a') as err:
+                with (self.diagnostics_root/'microphone.log').open('a') as err:
                     p = subprocess.Popen(['arecord','-q','-D',device,'-t','raw','-f','S16_LE',
                                           '-r','16000','-c','1'], stdout=subprocess.PIPE, stderr=err)
                     self.audio_process = p
@@ -232,21 +380,36 @@ class Handler(SimpleHTTPRequestHandler):
             super().do_GET()
 
     def do_POST(self):
-        if self.path != '/api/label':
+        if self.path not in ('/api/label', '/api/appliance'):
             self.reply({'error':'Not found'},404)
             return
+        origin = self.headers.get('Origin')
+        host = self.headers.get('Host', '')
+        if origin and urlsplit(origin).netloc.lower() != host.lower():
+            self.reply({'error':'Cross-origin request rejected'},403)
+            return
         try:
+            if self.headers.get_content_type() != 'application/json':
+                raise ValueError('Content-Type must be application/json')
             size = int(self.headers.get('Content-Length','0'))
             if not 0 < size <= 512:
                 raise ValueError('Invalid request size')
             data = json.loads(self.rfile.read(size))
-            self.runtime.set_label(data['label'])
-            self.reply({'label': data['label']})
+            if not isinstance(data, dict):
+                raise ValueError('Request body must be an object')
+            if self.path == '/api/appliance':
+                self.reply({'ok': True, **self.runtime.set_appliance(data['appliance_type'])})
+            else:
+                self.runtime.set_label(data['label'])
+                self.reply({'ok': True, 'label': data['label'],
+                            'appliance_type': self.runtime.appliance_type,
+                            'session': self.runtime.session_id})
         except (ValueError, KeyError, TypeError) as e:
             self.reply({'error':str(e)},400)
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--appliance', choices=sorted(PROFILES), default='washer')
     parser.add_argument('--mic', default='plughw:CARD=Device,DEV=0')
     parser.add_argument('--bme-address', type=lambda x:int(x,0), default=0x77)
     parser.add_argument('--host', default='0.0.0.0')
@@ -259,15 +422,15 @@ def main():
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise SystemExit('Collector already running. Stop the other copy first.')
-    folder = ROOT/'DataSets'/('washer_'+datetime.now().strftime('%Y%m%d_%H%M%S')+'_'+uuid.uuid4().hex[:6])
-    runtime = Runtime(folder)
+    runtime = Runtime(ROOT/'DataSets', args.appliance)
     server = ThreadingHTTPServer((args.host,args.port), functools.partial(Handler,runtime=runtime))
     workers = []
     for target, params in [(runtime.logger,()),(runtime.bme,(args.bme_address,)),
                            (runtime.probe,()),(runtime.imu,()),(runtime.microphone,(args.mic,))]:
         t = threading.Thread(target=target,args=params,daemon=True)
         t.start(); workers.append(t)
-    print(f'Open http://{args.host}:{args.port} on the Device.\nSaving data: {folder}\nCtrl+C stops.', flush=True)
+    print(f'Open http://{args.host}:{args.port} in a browser.\n'
+          f'Appliance: {runtime.appliance_type}\nSaving data: {runtime.output}\nCtrl+C stops.', flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -279,7 +442,8 @@ def main():
         server.server_close()
         for t in workers:
             t.join(timeout=3)
-        runtime.events_file.close()
+        with runtime.lock:
+            runtime._close_session()
         print('Stopped. Session files saved.',flush=True)
 
 if __name__ == '__main__':
