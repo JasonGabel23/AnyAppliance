@@ -1,176 +1,92 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
+  <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#eeeeef">
-  <title>AnyAppliance</title>
-  <link rel="stylesheet" href="styles.css?v=repair1">
-  <link rel="stylesheet" href="live.css?v=2">
-  <script src="live-config.js?v=2" defer></script>
-  <script src="app.js?v=live2" defer></script>
-  <script src="live.js?v=2" defer></script>
+  <title>AnyAppliance · Appliance monitor</title>
+  <link rel="stylesheet" href="styles.css?v=device1">
+  <script src="live-config.js" defer></script>
+  <script src="sensor-data.js?v=device1" defer></script>
+  <script src="live.js?v=device1" defer></script>
 </head>
-
 <body>
-  <div class="app">
-    <header class="topbar">
-      <a class="brand" href="./" aria-label="AnyAppliance home">
-        <span class="brand-mark" aria-hidden="true">∿</span>
-        <span>AnyAppliance</span>
-      </a>
-
-      <nav class="navigation" aria-label="Main navigation">
-        <button class="nav-button active" aria-current="page">
-          Overview
-        </button>
-        <button class="nav-button" disabled>Sensors</button>
-        <button class="nav-button" disabled>Alerts</button>
-        <button class="nav-button" disabled>Connection</button>
+  <header>
+    <div class="bar">
+      <a class="brand" href="#overview"><span class="logo" aria-hidden="true">∿</span>AnyAppliance</a>
+      <nav aria-label="Dashboard">
+        <a href="#overview">Overview</a>
+        <a href="#sensors">Sensors</a>
+        <a href="#alerts">Alerts</a>
+        <a href="#connection">Connection</a>
       </nav>
-
-      <span class="mode-badge">UI PREVIEW</span>
-    </header>
-
-    <main>
-      <section class="page-heading">
-        <div>
-          <h1>A smarter view of everyday.</h1>
-          <p id="page-subtitle">Washing Machine · Appliance profile</p>
-        </div>
-        <span class="connection-label">
-          <span class="status-dot"></span>
-          Backend not connected
-        </span>
-      </section>
-
-      <section class="overview-grid" aria-label="Appliance overview">
-        <button
-          class="appliance-card"
-          id="open-selector"
-          aria-haspopup="dialog"
-        >
-          <span class="eyebrow">YOUR APPLIANCE</span>
-
-          <span class="appliance-main">
-            <span>
-              <span class="appliance-name" id="appliance-name">
-                Washing Machine
-              </span>
-              <span class="appliance-status">Waiting for readings</span>
-            </span>
-
-            <svg
-              class="appliance-icon"
-              viewBox="0 0 100 120"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              aria-hidden="true"
-            >
-              <rect x="14" y="8" width="72" height="104" rx="14"/>
-              <path d="M14 32H86"/>
-              <path d="M25 20H42"/>
-              <circle cx="73" cy="20" r="2" fill="currentColor"/>
-              <circle cx="50" cy="70" r="25"/>
-              <circle cx="50" cy="70" r="18"/>
-              <path d="M33 72C43 59 55 87 67 71"/>
-            </svg>
-          </span>
-
-          <span class="appliance-footer">
-            <span>Select appliance</span>
-            <span aria-hidden="true">↗</span>
-          </span>
+      <div class="toolbar">
+        <span class="link-status" id="link" role="status">Connecting</span>
+        <button type="button" id="fullscreen" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path id="fullscreen-icon" d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg>
+          <span>Full screen</span>
         </button>
-
-        <article class="metric-card">
-          <h2>Surface temperature</h2>
-          <p class="metric-value">— <span>°C</span></p>
-          <p class="metric-caption">External probe</p>
-        </article>
-
-        <article class="metric-card">
-          <h2>Humidity</h2>
-          <p class="metric-value">— <span>%</span></p>
-          <p class="metric-caption">Surrounding air</p>
-        </article>
-
-        <article class="metric-card">
-          <h2>Vibration</h2>
-          <p class="metric-value">— <span>m/s²</span></p>
-          <p class="metric-caption">RMS acceleration</p>
-        </article>
-
-        <article class="metric-card">
-          <h2>Sound level</h2>
-          <p class="metric-value">—</p>
-          <p class="metric-caption">Relative RMS amplitude</p>
-        </article>
-      </section>
-
-      <section class="bottom-grid">
-        <article class="trend-card">
-          <div class="card-heading">
-            <h2>Vibration trend</h2>
-            <span>Last 60 seconds</span>
-          </div>
-
-          <div class="chart-placeholder">
-            <span>Your readings will appear here</span>
-          </div>
-
-          <div class="chart-axis">
-            <span>−60s</span>
-            <span>−30s</span>
-            <span>Now</span>
-          </div>
-        </article>
-
-        <article class="summary-card">
-          <span class="eyebrow">SYSTEM STATUS</span>
-          <h2>Ready for the first signal.</h2>
-          <p>
-            Your dashboard is ready. Next, we’ll connect the
-            sample data and bring each sensor card to life.
-          </p>
-          <span class="summary-note">DISPLAY PI · VERSION 1</span>
-        </article>
-      </section>
-    </main>
-
-    <footer class="footer">
-      <span>ANYAPPLIANCE V1</span>
-      <span>Everyday appliances. A little more insight.</span>
-    </footer>
-  </div>
-
-  <dialog id="appliance-dialog" aria-labelledby="dialog-title">
-    <div class="dialog-heading">
-      <div>
-        <p class="eyebrow">MAKE IT YOURS</p>
-        <h2 id="dialog-title">Select an appliance</h2>
       </div>
-
-      <button
-        class="close-button"
-        id="close-selector"
-        aria-label="Close appliance selector"
-      >×</button>
     </div>
-
-    <p class="dialog-description">
-      Choose which appliance the Raspberry Pi should monitor.
-    </p>
-
-    <div class="appliance-options">
-      <button class="appliance-option" data-name="Washing Machine">
-        Washing Machine <span aria-hidden="true">↗</span>
-      </button>
-      <button class="appliance-option" data-name="Dryer">
-        Dryer <span aria-hidden="true">↗</span>
-      </button>
-    </div>
-  </dialog>
+  </header>
+  <main>
+    <label class="device-picker">Appliance
+      <select id="device">
+        <option value="washer">Washing Machine</option>
+        <option value="dryer">Dryer</option>
+        <option value="dishwasher">Dishwasher</option>
+      </select>
+    </label>
+    <section id="empty" class="panel" hidden><h1 id="empty-name"></h1><p>No device connected.</p></section>
+    <section id="overview" class="page">
+      <h1>Appliance overview</h1>
+      <div class="layout">
+        <article class="washer panel">
+          <div class="device-copy"><h2 id="name">Washing Machine</h2></div>
+          <div class="illustration" aria-hidden="true"><div class="machine"><div class="control"><i></i><b></b><em></em></div><div class="drum"><div class="glass"></div></div><div class="base"></div></div></div>
+        </article>
+        <article class="door panel">
+          <span class="eyebrow">Door status</span>
+          <span class="door-icon" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M8 34h25M12 33V7h17v26M15 8l10 4v20l-10 2z"/><path d="M21 22h1"/></svg></span>
+          <strong id="door">—</strong>
+        </article>
+        <article class="health panel" id="health-card">
+          <span class="eyebrow">Appliance health</span>
+          <div class="big"><span class="symbol" id="symbol" aria-hidden="true">·</span><strong id="health">—</strong></div>
+          <a href="#alerts" id="alert-link">View alerts</a>
+        </article>
+        <article class="state panel"><span class="eyebrow">Cycle state</span><strong id="state">—</strong></article>
+      </div>
+    </section>
+    <section id="sensors" class="page" hidden>
+      <h1>Sensor readings</h1>
+      <div id="metrics"></div>
+      <details>
+        <summary>Label a cycle stage</summary>
+        <div id="labels"></div>
+        <small id="saved" role="status"></small>
+      </details>
+    </section>
+    <section id="alerts" class="page" hidden>
+      <h1>Alerts</h1>
+      <div class="panel detail" id="alerts-panel">
+        <h2 id="alerts-title">Checking for alerts</h2>
+        <p id="alerts-description"></p>
+        <ul id="alert-list"></ul>
+      </div>
+    </section>
+    <section id="connection" class="page" hidden>
+      <h1>Connection</h1>
+      <div class="panel detail connection">
+        <dl>
+          <dt>Dashboard</dt><dd id="host"></dd>
+          <dt>Collector</dt><dd id="collector">Connecting</dd>
+          <dt>Cycle detection</dt><dd id="model">—</dd>
+          <dt>Anomaly detection</dt><dd id="anomaly">—</dd>
+          <dt>Recording</dt><dd id="session">—</dd>
+        </dl>
+      </div>
+    </section>
+    <footer id="updated">Waiting for the first reading</footer>
+  </main>
 </body>
 </html>

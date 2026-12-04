@@ -79,7 +79,9 @@ def read_sessions(appliance_type):
         for row in session_records:
             feature_values = reading_features(row)
             label = row.get('label')
-            if feature_values is not None and label in PROFILES[appliance_type]['labels']:
+            if (feature_values is not None
+        and label != 'unlabeled'
+        and label in PROFILES[appliance_type]['labels']):
                 records.append((feature_values, label, source.parent.name))
     return records
 

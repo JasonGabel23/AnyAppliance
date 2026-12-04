@@ -5,15 +5,11 @@ import math
 FEATURES = (
     'vibration_rms_m_s2',
     'sound_rms',
-    'surface_temperature_c',
-    'ambient_temperature_c',
-    'humidity_pct',
-    'pressure_hpa',
 )
 
 
 def reading_features(readings):
-    # Current is excluded because its sensor is not working; door is display-only.
+    # Stage classification uses signals caused directly by appliance activity.
     values = {}
     try:
         for name in FEATURES:

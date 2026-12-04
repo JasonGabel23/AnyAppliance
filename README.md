@@ -1,65 +1,49 @@
 # AnyAppliance
 
-EE 497 final project: washer and dryer monitoring with Pi sensors, a browser
-dashboard, stage classification, and normal-operation anomaly detection.
+EE 497 Raspberry Pi washer monitor with a live browser dashboard, stage
+classification, sensor health, and basic anomaly alerts. The dashboard also
+offers Dryer and Dishwasher views; live classification and rule alerts are
+currently implemented for the washer.
 
-## Start the Pi dashboard
+## Run on the Pi
 
-Connect the Pi and browser device to the same Wi-Fi network. From the project
-folder on the Pi, run:
-
-```sh
-python3 Hardware/run.py --host 0.0.0.0 --port 8000
-```
-
-Open `http://<pi-address>:8000` in the browser. The browser's washer/dryer
-selector posts the appliance choice to `/api/appliance`. The Pi then rotates the
-recording session, changes the stage labels, and loads that appliance's model
-bundle. The browser polls `/api/readings` for current measurements, predicted
-stage, model status, and alerts. Stage buttons post manual labels to `/api/label`.
-
-The Pi must be attached to the appliance selected in the browser. Switching the
-browser choice switches model/session configuration; it does not move the
-sensors. Access from a different Wi-Fi requires a VPN or secure remote service.
-
-## Measurements and models
-
-The model uses vibration RMS, sound RMS, surface temperature, ambient
-temperature, humidity, and pressure. Current is excluded because its sensor is
-not working. Door state is kept separate from model input and is only displayed
-on the dashboard. A door reading stays `unknown` until a GPIO reader for the
-actual door sensor is configured.
-
-The Random Forest and XGBoost stage classifiers are evaluated during training;
-the higher scoring classifier is saved for Pi inference. An Isolation Forest is
-trained per stage from the labeled baseline readings. Three consecutive
-outlier readings trigger a browser alert. These alerts identify unusual sensor
-patterns, not confirmed appliance faults.
-
-Install the packages in `requirements.txt` and the hardware-specific Pi sensor
-libraries. Train the models from the project folder:
+Install the Python dependencies in `requirements.txt` and the Pi-specific
+sensor packages. From the project root, start the collector:
 
 ```sh
-python3 AI/Washer_RForest.py
-python3 AI/Dryer_RForest.py
+.venv/bin/python Hardware/run.py --host 0.0.0.0 --port 8000
 ```
 
-Training reads sessions from `DataSets/washer/<session>/readings.csv` and
-`DataSets/dryer/<session>/readings.csv`. New model bundles are saved in
-`AI/artifacts/`; start or restart `Hardware/run.py` to load them.
+Open `http://<pi-address>:8000`. The dashboard includes Overview, Sensors,
+Alerts, and Connection pages and a full-screen option. The Pi reads a DS18B20
+surface probe, BME280 environmental sensor, Sense HAT accelerometer, USB
+microphone, and a GPIO17 reed switch. The reed switch is wired between GPIO17
+and ground; use `--invert-door` if its open/closed interpretation is reversed.
+Check `/api/readings` for current sensor status and predictions.
 
-Your supplied washer session is included under
-`DataSets/washer/washer_20261203_194010_722715/`. The two accidental stage
-changes at 00:58 UTC are corrected in its `readings.csv` and `labels.csv`: wash
-continues until the actual rinse at 01:01:39 UTC. The trainer also applies this
-short-label correction when reading that session. The session is useful for a
-prototype, but collect additional complete washer and dryer sessions before
-judging accuracy; readings from one cycle do not provide an independent test.
+## Classification and alerts
 
-## Hardware notes
+The trained washer model is loaded from `AI/artifacts/washer.joblib` when the
+collector starts. That local model file is ignored by Git. Training code is in
+`AI/`, but running the dashboard does not retrain the model.
 
-The collector reads DS18B20, BME280, Sense HAT accelerometer, and USB microphone
-values. It stores 1 Hz sensor summaries plus raw acceleration samples in
-separate appliance sessions. Microphone diagnostics are stored under
-`DataSets/diagnostics/`. Current and door GPIO readers are hardware-specific and
-must be configured for the actual sensor wiring.
+The classifier uses vibration RMS and sound RMS. The displayed cycle stage
+confirms Spin after ten seconds and holds it through brief slowdowns that may
+look like Wash. After Spin, sustained Idle/Finished predictions are required
+for 90 seconds before the dashboard displays Finished.
+
+The existing stage-specific anomaly models report unusual sensor patterns
+after three consecutive outlier readings. In addition, the washer reports a
+door left open during Wash, Rinse, or Spin and vibration above 3 m/s² during
+those stages, provided the condition persists for five seconds. Sensor
+availability is reported separately. Alerts describe unusual observations;
+they do not diagnose a mechanical fault. Do not open the door on a running
+washer just to test an alert.
+
+## Recordings
+
+Live recordings are stored under `DataSets/<appliance>/<session>/`. The raw
+recordings and model artifacts stay on the Pi and are excluded from Git. Back
+them up separately before moving or reinstalling the project. The washer
+session `washer_20261204_013123_154493` has uncertain Wash/Rinse labels; check
+its original `labels.csv` before using it for training.

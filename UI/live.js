@@ -1,212 +1,208 @@
-// Live sensor view and browser-to-Pi appliance/model selection.
 (() => {
-  if (window.ANYAPPLIANCE_LIVE !== true) return;
-  document.documentElement.classList.add('live-mode');
+  const $ = id => document.getElementById(id);
+  const fields = [
+    ['vibration_rms_m_s2', 'Vibration', 'm/s²', 3],
+    ['sound_rms', 'Microphone level', 'RMS', 4],
+    ['surface_temperature_c', 'Surface temperature', '°C', 1],
+    ['ambient_temperature_c', 'Ambient temperature', '°C', 1],
+    ['humidity_pct', 'Humidity', '%', 1],
+    ['pressure_hpa', 'Air pressure', 'hPa', 1],
+  ];
+  let stages = [];
+  let latest = null;
+  let lastError = null;
+  let unconnectedDevice = false;
+  const sensors = ['imu', 'microphone', 'temperature_probe', 'environment', 'door'];
+  const demo = window.ANYAPPLIANCE_LIVE === false;
+  const nodes = new Map();
+  const displayName = value => value.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
+  const pages = [...document.querySelectorAll('.page')];
 
-  const metrics = [...document.querySelectorAll('.overview-grid .metric-value')];
-  const rows = [...document.querySelectorAll('#page-sensors .sensor-row')];
-  const connection = [...document.querySelectorAll('#page-connection .connection-card dd')];
-  const chart = $('.chart-placeholder');
-  const applianceButton = $('#open-selector');
-  let history = [];
-  let lastSequence = null;
-  let currentAppliance = 'washer';
-  let activeLabels = [];
-
-  const fmt = (value, digits=2) => Number.isFinite(value) ? value.toFixed(digits) : '—';
-  const apiName = {'Washing Machine': 'washer', 'Dryer': 'dryer'};
-  const displayName = {washer: 'Washing Machine', dryer: 'Dryer'};
-  applianceButton.disabled = false;
-  $('.summary-note').textContent = 'Live sensor data · AI model status loading';
-  $('#page-connection .network-card h2').textContent = 'Live appliance readings';
-  $('#page-connection .network-card p').textContent = 'Sensors → Pi model → Dashboard';
-  $('#page-connection .network-card small').textContent = 'The Pi collects and records sensor data while its service is running.';
-  $('#page-connection .connection-card > p').textContent = 'Live updates approximately once per second.';
-  chart.style.cssText = 'position:relative;display:block;min-height:60px;';
-
-  const controls = document.createElement('section');
-  controls.className = 'capture-controls';
-  controls.innerHTML = `<strong>Label the observed appliance stage</strong>
-    <p>Stage labels train the models; they are separate from the AI prediction.</p>
-    <div class="stage-buttons"></div><p id="capture-label">Current label: unlabeled</p>
-    <small id="capture-session"></small>`;
-  main.append(controls);
-
-  function setLabels(labels) {
-    if (JSON.stringify(labels) === JSON.stringify(activeLabels)) return;
-    activeLabels = [...labels];
-    const buttons = controls.querySelector('.stage-buttons');
-    buttons.replaceChildren();
-    for (const label of labels) {
-      const button = document.createElement('button');
-      button.textContent = label;
-      button.dataset.label = label;
-      button.addEventListener('click', async () => {
-        try {
-          const response = await fetch('/api/label', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({label}),
-            signal: AbortSignal.timeout(3000)
-          });
-          if (!response.ok) throw new Error('Could not save label');
-          $('#capture-label').textContent = `Label saved: ${label}`;
-        } catch (error) {
-          $('#capture-label').textContent = 'Label not saved: Pi unavailable';
-        }
-      });
-      buttons.append(button);
+  function showPage() {
+    const current = pages.find(page => '#' + page.id === location.hash) || pages[0];
+    $('empty').hidden = !unconnectedDevice;
+    for (const page of pages) page.hidden = unconnectedDevice || page !== current;
+    for (const link of document.querySelectorAll('nav a')) {
+      if (link.hash === '#' + current.id) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
     }
   }
+  addEventListener('hashchange', showPage);
+  showPage();
 
-  window.addEventListener('appliance-selection-requested', async (event) => {
-    const name = event.detail.name;
-    const applianceType = apiName[name];
-    if (!applianceType) return;
-    applianceButton.disabled = true;
-    $('.appliance-status').textContent = `Switching Pi to ${name}…`;
-    try {
-      const response = await fetch('/api/appliance', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({appliance_type: applianceType}),
-        signal: AbortSignal.timeout(5000)
-      });
-      const config = await response.json();
-      if (!response.ok) throw new Error(config.error || 'Pi rejected appliance selection');
-      currentAppliance = config.appliance_type;
-      window.applySelectedAppliance(displayName[currentAppliance]);
-      setLabels(config.labels);
-      history = [];
-      lastSequence = null;
-      $('#capture-session').textContent = `Saving: DataSets/${currentAppliance}/${config.session}/readings.csv`;
-      $('.summary-note').textContent = `Selected ${config.display_name} · model ${config.model_status}`;
-      $('.appliance-status').textContent = `${config.display_name} · ${config.model_status}`;
-    } catch (error) {
-      $('.appliance-status').textContent = 'Could not change appliance on the Pi';
-      $('#page-alerts p').textContent = error.message;
-    } finally {
-      applianceButton.disabled = false;
+  const fullscreen = $('fullscreen');
+  const root = document.documentElement;
+  let expanded = false;
+  const nativeFullscreen = () => document.fullscreenElement || document.webkitFullscreenElement;
+
+  function syncFullscreen() {
+    const active = Boolean(nativeFullscreen()) || expanded;
+    fullscreen.setAttribute('aria-pressed', String(active));
+    fullscreen.querySelector('span').textContent = expanded ? 'Exit expanded view'
+      : active ? 'Exit full screen' : 'Full screen';
+    $('fullscreen-icon').setAttribute('d', active
+      ? 'M4 9h5V4m6 0v5h5M9 20v-5H4m16 0h-5v5'
+      : 'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5');
+    root.classList.toggle('expanded', expanded);
+  }
+
+  fullscreen.addEventListener('click', async () => {
+    if (expanded) {
+      expanded = false;
+    } else if (nativeFullscreen()) {
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      await exit.call(document);
+    } else {
+      const enter = root.requestFullscreen || root.webkitRequestFullscreen;
+      try {
+        if (!enter) throw new Error('Fullscreen API unavailable');
+        await enter.call(root);
+      } catch {
+        expanded = true;
+      }
+    }
+    syncFullscreen();
+  });
+  document.addEventListener('fullscreenchange', syncFullscreen);
+  document.addEventListener('webkitfullscreenchange', syncFullscreen);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && expanded) {
+      expanded = false;
+      syncFullscreen();
     }
   });
 
-  function trend() {
-    const now = Date.now();
-    history = history.filter(point => now - point.time <= 60000);
-    if (!history.length) {
-      chart.textContent = 'Waiting for vibration readings';
+  for (const [key, title, unit] of fields) {
+    const card = document.createElement('article');
+    card.className = 'panel metric';
+    const name = document.createElement('span');
+    name.textContent = title;
+    const value = document.createElement('strong');
+    const number = document.createTextNode('—');
+    const suffix = document.createElement('small');
+    suffix.textContent = ' ' + unit;
+    suffix.hidden = true;
+    value.append(number, suffix);
+    card.append(name, value);
+    $('metrics').append(card);
+    nodes.set(key, {number, suffix});
+  }
+
+  let saving = false;
+  let connected = false;
+  function labelAvailability() {
+    for (const button of $('labels').children) button.disabled = saving || !connected;
+  }
+  function updateStages(next) {
+    if (JSON.stringify(next) === JSON.stringify(stages)) return;
+    stages = next;
+    $('labels').replaceChildren();
+    for (const stage of stages) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = stage === 'unlabeled' ? 'Clear label' : displayName(stage);
+      button.dataset.label = stage;
+      button.addEventListener('click', async () => {
+        saving = true;
+        labelAvailability();
+        try {
+          const label = await AnyApplianceData.setLabel(stage);
+          $('saved').textContent = label === 'unlabeled' ? 'Label cleared' : displayName(label) + ' label saved';
+        } catch {
+          $('saved').textContent = 'Could not save the label. Try again.';
+        } finally {
+          saving = false;
+          labelAvailability();
+        }
+      });
+      $('labels').append(button);
+    }
+  }
+  $('host').textContent = location.origin;
+
+  function render(packet, error) {
+    latest = packet;
+    lastError = error;
+    const device = $('device');
+    const name = device.selectedOptions[0].textContent;
+    unconnectedDevice = packet ? device.value !== (packet.appliance_type || 'washer') : device.value !== 'washer';
+    $('empty-name').textContent = name;
+    $('name').textContent = name;
+    $('updated').hidden = unconnectedDevice;
+    showPage();
+    if (unconnectedDevice) {
+      connected = false;
+      $('link').textContent = 'Disconnected';
+      $('link').classList.remove('online');
+      labelAvailability();
       return;
     }
-    const ceiling = Math.max(0.1, ...history.map(point => point.value)) * 1.2;
-    const points = history.map(point =>
-      `${(8 + (1 - (now - point.time) / 60000) * 584).toFixed(1)},${(72 - point.value / ceiling * 64).toFixed(1)}`
-    ).join(' ');
-    $('.card-heading > span').textContent = `Last 60 seconds · scale 0–${ceiling.toFixed(2)} m/s²`;
-    chart.innerHTML = `<svg viewBox="0 0 600 80" preserveAspectRatio="none" role="img" aria-label="Live vibration trend" style="position:absolute;inset:0;width:100%;height:100%"><path d="M8 20H592 M8 40H592 M8 60H592" fill="none" stroke="#ddd"/><polyline points="${points}" fill="none" stroke="#53535e" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+    connected = Boolean(packet);
+    updateStages(packet?.labels || stages);
+    const readings = packet?.readings || {};
+    const sensorStatus = packet?.sensor_status || {};
+    const alerts = packet?.alerts || [];
+    const status = demo ? 'Demo' : connected ? 'Live' : error ? 'Offline' : 'Connecting';
+    if ($('link').textContent !== status) $('link').textContent = status;
+    $('link').classList.toggle('online', connected && !demo);
+    $('collector').textContent = status;
+    $('door').textContent = ['open', 'closed'].includes(readings.door_state)
+      ? displayName(readings.door_state) : '—';
+    const state = packet?.activity_state;
+    const hasState = state && !['not_classified', 'unknown', 'not trained'].includes(state);
+    $('state').textContent = hasState ? displayName(state) : '—';
+    const hasAlerts = alerts.length > 0;
+    const healthy = sensors.every(key => sensorStatus[key] === 'ok' || sensorStatus[key] === 'display_only');
+    const health = !connected ? '—' : hasAlerts ? 'Alert' : healthy && hasState && packet?.anomaly_status === 'normal' ? 'Good' : 'Monitoring';
+    $('health-card').dataset.tone = health.toLowerCase();
+    $('health').textContent = health;
+    $('symbol').textContent = health === 'Good' ? '✓' : health === 'Alert' ? '!' : '·';
+    $('alerts-panel').classList.toggle('has-alerts', hasAlerts);
+    $('alerts-title').textContent = connected
+      ? hasAlerts ? 'Active alerts' : 'No active alerts'
+      : error ? 'Collector offline' : 'Checking for alerts';
+    $('alerts-description').textContent = error ? 'The dashboard will reconnect automatically.' : '';
+    const messages = alerts.map(alert => typeof alert === 'string' ? alert : alert?.message || alert?.title);
+    $('alert-list').replaceChildren(...messages.filter(Boolean).map(message => {
+      const item = document.createElement('li');
+      const source = message.split(':')[0];
+      const sensorNames = {temperature_probe: 'Surface temperature probe', environment: 'Ambient sensor', imu: 'Vibration sensor', microphone: 'Microphone'};
+      item.textContent = sensorNames[source] ? sensorNames[source] + ' unavailable' : message;
+      return item;
+    }));
+    for (const [key, , , precision] of fields) {
+      const {number, suffix} = nodes.get(key);
+      const available = Number.isFinite(readings[key]);
+      number.data = available ? readings[key].toFixed(precision) : '—';
+      suffix.hidden = !available;
+    }
+    $('model').textContent = packet?.model_status ? displayName(packet.model_status) : '—';
+    $('anomaly').textContent = packet?.anomaly_status ? displayName(packet.anomaly_status) : '—';
+    $('session').textContent = packet?.session || '—';
+    $('updated').textContent = connected ? 'Last reading ' + new Date(packet.timestamp).toLocaleTimeString()
+      : error ? 'Waiting to reconnect' : 'Waiting for the first reading';
+    for (const button of $('labels').children) {
+      button.setAttribute('aria-pressed', String(button.dataset.label === packet?.manual_label));
+    }
+    labelAvailability();
   }
 
-  function offline() {
-    $('.connection-label').textContent = 'Disconnected · no fresh readings';
-    metrics.forEach(element => { element.textContent = '—'; });
-    rows.forEach(row => {
-      row.querySelector('strong').textContent = '—';
-      row.querySelector('.health-label').textContent = 'Unavailable';
+  $('device').addEventListener('change', () => {
+    $('saved').textContent = '';
+    render(latest, lastError);
+  });
+
+  if (demo) {
+    document.querySelector('details').hidden = true;
+    render({
+      readings: {door_state: 'closed', vibration_rms_m_s2: 0.41, sound_rms: 0.026, surface_temperature_c: 26.2,
+        ambient_temperature_c: 23.6, humidity_pct: 54.3, pressure_hpa: 978.2},
+      sensor_status: {door: 'ok', imu: 'ok', microphone: 'ok', environment: 'ok', temperature_probe: 'ok'},
+      classification_enabled: true, activity_state: 'wash', alerts: [], timestamp: new Date().toISOString(), session: 'Demo',
     });
-    $('.appliance-status').textContent = 'No live connection';
-    $('.summary-card h2').textContent = 'Waiting for the collector';
-    $('.summary-card p').textContent = 'Start Hardware/run.py on the Pi. Readings are not simulated.';
-    connection[0].textContent = 'Disconnected';
-    $('#page-alerts h2').textContent = 'Live status unavailable';
-    $('#page-alerts p').textContent = 'The backend is not supplying fresh readings.';
-    $('#page-alerts .health-label').textContent = 'Disconnected';
-    history = [];
-    trend();
-  }
+  } else {
+    render(null);
+    AnyApplianceData.subscribe(render);
 
-  function render(packet) {
-    if (JSON.stringify(packet.labels) !== JSON.stringify(activeLabels)) {
-      setLabels(packet.labels);
-    }
-    const readings = packet.readings;
-    const health = packet.sensor_status;
-    $('.connection-label').textContent = 'Connected · live sensor data';
-    metrics[0].textContent = `${fmt(readings.surface_temperature_c, 1)} °C`;
-    metrics[1].textContent = `${fmt(readings.humidity_pct, 1)} %`;
-    metrics[2].textContent = `${fmt(readings.vibration_rms_m_s2, 3)} m/s²`;
-    metrics[3].textContent = fmt(readings.sound_rms, 4);
-    const values = [
-      `${fmt(readings.surface_temperature_c, 1)} °C`,
-      `${fmt(readings.ambient_temperature_c, 1)} °C / ${fmt(readings.humidity_pct, 1)} % / ${fmt(readings.pressure_hpa, 1)} hPa`,
-      `${fmt(readings.vibration_rms_m_s2, 3)} m/s²`,
-      `${fmt(readings.sound_rms, 4)} RMS`,
-      readings.door_state || 'Unknown'
-    ];
-    const sensors = ['temperature_probe', 'environment', 'imu', 'microphone', 'door'];
-    rows.forEach((row, index) => {
-      row.querySelector('strong').textContent = values[index];
-      row.querySelector('.health-label').textContent = health[sensors[index]].replaceAll('_', ' ');
-    });
-    $('.appliance-status').textContent = `${packet.display_name} · ${packet.activity_state}`;
-    $('.summary-card h2').textContent = packet.alerts.length ? 'Check sensor status' : 'Sensor readings are updating';
-    $('.summary-card p').textContent = packet.alerts.length
-      ? packet.alerts.join(' | ')
-      : `${packet.model_status}; anomaly status: ${packet.anomaly_status}. Door is shown on the dashboard only.`;
-    $('.summary-note').textContent = `AI ${packet.model_status} · ${packet.anomaly_status}`;
-    $('#page-alerts h2').textContent = packet.alerts.length ? 'Anomaly or sensor alert' : 'No active alerts';
-    $('#page-alerts p').textContent = packet.alerts.length
-      ? packet.alerts.join(' | ')
-      : `Stage: ${packet.activity_state}; anomaly detector: ${packet.anomaly_status}.`;
-    $('#page-alerts .health-label').textContent = packet.anomaly_status;
-    connection[0].textContent = 'Connected';
-    connection[1].textContent = `#${packet.sequence} · ${new Date(packet.timestamp).toLocaleTimeString()}`;
-    $('#capture-label').textContent = `Current label: ${packet.manual_label} · manual observation`;
-    $('#capture-session').textContent = `Saving: DataSets/${packet.appliance_type}/${packet.session}/readings.csv`;
-    controls.querySelectorAll('button').forEach(button => {
-      button.setAttribute('aria-pressed', String(button.dataset.label === packet.manual_label));
-    });
-    if (packet.sequence !== lastSequence || packet.appliance_type !== currentAppliance) {
-      if (Number.isFinite(readings.vibration_rms_m_s2)) history.push({time: Date.now(), value: readings.vibration_rms_m_s2});
-      else history = [];
-      lastSequence = packet.sequence;
-      currentAppliance = packet.appliance_type;
-    }
-    trend();
   }
-
-  async function selectInitialAppliance() {
-    try {
-      const response = await fetch('/api/readings', {cache: 'no-store', signal: AbortSignal.timeout(3000)});
-      if (response.ok) {
-        const packet = await response.json();
-        currentAppliance = packet.appliance_type;
-        window.applySelectedAppliance(displayName[currentAppliance]);
-        setLabels(packet.labels);
-      }
-    } catch (error) {
-      setLabels(['unlabeled', 'idle']);
-    }
-  }
-
-  let lastChanged = 0;
-  let sequence = null;
-  async function poll() {
-    try {
-      const response = await fetch('/api/readings', {cache: 'no-store', signal: AbortSignal.timeout(3000)});
-      if (!response.ok) throw new Error('Backend unavailable');
-      const packet = await response.json();
-      if (sequence !== packet.sequence || packet.appliance_type !== currentAppliance) {
-        sequence = packet.sequence;
-        lastChanged = Date.now();
-      }
-      if (Date.now() - lastChanged > 5000) throw new Error('Collector stalled');
-      render(packet);
-    } catch (error) {
-      offline();
-    }
-    setTimeout(poll, 1000);
-  }
-
-  offline();
-  selectInitialAppliance();
-  poll();
 })();

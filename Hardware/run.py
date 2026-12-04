@@ -2,7 +2,7 @@
 """Real sensor collector, CSV logger and same-origin browser API. No simulated values."""
 import argparse, array, csv, functools, json, math, os, pathlib, subprocess
 import sys, threading, time, uuid
-from collections import deque
+from collections import Counter, deque
 from datetime import datetime, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -19,6 +19,18 @@ FIELDS = {'temperature_probe': ('surface_temperature_c',),
           'imu': ('vibration_rms_m_s2', 'imu_samples'),
           'microphone': ('sound_rms', 'sound_dbfs', 'audio_clipping_pct')}
 MODEL_ROOT = ROOT/'AI'/'artifacts'
+SENSOR_NAMES = {
+    'temperature_probe': 'Surface temperature probe',
+    'environment': 'Ambient sensor',
+    'imu': 'Vibration sensor',
+    'microphone': 'Microphone',
+    'door': 'Door sensor',
+}
+ACTIVE_WASHER_STAGES = {'wash', 'rinse', 'spin'}
+# The recorded Spin windows peaked near 2 m/s²; require several seconds over
+# this generous limit before reporting excessive vibration.
+HIGH_VIBRATION_M_S2 = 3.0
+ANOMALY_CONFIRM_SECONDS = 5.0
 
 def utc():
     return datetime.now(timezone.utc).isoformat(timespec='milliseconds')
@@ -57,9 +69,14 @@ class Runtime:
         self.audio_process = None
         self.history = deque(maxlen=5)
         self.anomaly_streak = 0
+        self.basic_anomaly_since = {}
         self.last_stage = None
         self.model_bundle = None
         self.model_error = None
+        self.cycle_stage = None
+        self.candidate_stage = None
+        self.candidate_since = None
+        self.stage_updated = None
         self._open_session()
         self._load_model()
 
@@ -92,6 +109,10 @@ class Runtime:
                 stream.close()
 
     def _load_model(self):
+        self.cycle_stage = None
+        self.candidate_stage = None
+        self.candidate_since = None
+        self.stage_updated = None
         artifact = MODEL_ROOT/f'{self.appliance_type}.joblib'
         self.model_bundle = None
         self.model_error = None
@@ -121,6 +142,7 @@ class Runtime:
                 self.errors = {name: 'Waiting for first reading' for name in FIELDS}
                 self.history.clear()
                 self.anomaly_streak = 0
+                self.basic_anomaly_since.clear()
                 self.last_stage = None
                 self.latest = None
                 self._open_session()
@@ -174,9 +196,88 @@ class Runtime:
         with self.lock:
             self.acceleration.writerow([timestamp, monotonic_s, *xyz])
 
+    def reed_switch(self, pin, invert=False):
+        """Read a normally-open reed switch wired between a BCM GPIO and GND."""
+        while not self.stop.is_set():
+            try:
+                from gpiozero import Button
+
+                with Button(pin, pull_up=True, bounce_time=0.05) as switch:
+                    while not self.stop.is_set():
+                        closed = bool(switch.is_pressed) != invert
+                        with self.lock:
+                            self.values['door_state'] = 'closed' if closed else 'open'
+                            self.updated['door'] = time.monotonic()
+                            self.errors.pop('door', None)
+                        self.stop.wait(0.1)
+            except Exception as error:
+                self.fail('door', error)
+                self.stop.wait(3)
+
     def packet(self):
         with self.lock:
             return self.latest
+
+    def track_cycle(self, prediction, now):
+        """Keep confirmed washer Spin through slowdowns; require evidence to exit."""
+        if self.appliance_type != 'washer':
+            return prediction
+        if (prediction in ('unknown', 'not trained') or
+                self.stage_updated is not None and now - self.stage_updated > 5):
+            self.cycle_stage = None
+            self.candidate_stage = None
+            self.candidate_since = None
+        self.stage_updated = now
+        candidate = prediction
+        if self.cycle_stage == 'spin' and prediction in ('idle', 'finished'):
+            candidate = 'finished'
+        if candidate != self.candidate_stage:
+            self.candidate_stage = candidate
+            self.candidate_since = now
+        elapsed = now - self.candidate_since
+        if self.cycle_stage == 'spin':
+            if candidate == 'finished' and elapsed >= 90:
+                self.cycle_stage = 'finished'
+            elif candidate in ('fill', 'rinse') and elapsed >= 20:
+                self.cycle_stage = candidate
+            elif candidate in ('unknown', 'not trained'):
+                self.cycle_stage = None
+            return self.cycle_stage or prediction
+        if self.cycle_stage == 'finished':
+            if candidate == 'idle':
+                return 'finished'
+            if candidate in ('fill', 'wash', 'rinse', 'spin') and elapsed >= 10:
+                self.cycle_stage = candidate
+            return self.cycle_stage
+        if candidate == 'spin':
+            if elapsed >= 10:
+                self.cycle_stage = 'spin'
+            return self.cycle_stage or 'unknown'
+        self.cycle_stage = prediction
+        return prediction
+
+    def basic_anomalies(self, stage, readings, status, now):
+        """Confirm simple physical warnings without changing the stage model."""
+        if self.appliance_type != 'washer':
+            self.basic_anomaly_since.clear()
+            return []
+        conditions = {
+            'door': (stage in ACTIVE_WASHER_STAGES and status['door'] == 'ok'
+                     and readings['door_state'] == 'open'),
+            'vibration': (stage in ACTIVE_WASHER_STAGES and status['imu'] == 'ok'
+                          and readings['vibration_rms_m_s2'] is not None
+                          and readings['vibration_rms_m_s2'] > HIGH_VIBRATION_M_S2),
+        }
+        alerts = []
+        for name, active in conditions.items():
+            if not active:
+                self.basic_anomaly_since.pop(name, None)
+                continue
+            since = self.basic_anomaly_since.setdefault(name, now)
+            if now - since >= ANOMALY_CONFIRM_SECONDS:
+                alerts.append('Door opened during the cycle' if name == 'door'
+                              else 'Excessive washer vibration')
+        return alerts
 
     def _make_packet(self):
         status, readings = {}, {}
@@ -184,8 +285,9 @@ class Runtime:
             good = time.monotonic()-self.updated.get(sensor, -1e9) < 5
             status[sensor] = 'ok' if good else 'unavailable'
             readings.update({f: self.values.get(f) if good else None for f in fields})
-        readings['door_state'] = self.values.get('door_state', 'unknown')
-        status['door'] = 'display_only'
+        door_fresh = time.monotonic()-self.updated.get('door', -1e9) < 5
+        readings['door_state'] = self.values.get('door_state', 'unknown') if door_fresh else 'unknown'
+        status['door'] = 'ok' if door_fresh else 'unavailable'
         sample = {name: readings.get(name) for name in FEATURES}
         sample = reading_features(sample)
         if sample is None:
@@ -200,46 +302,53 @@ class Runtime:
         stage_model = self.model_bundle.get('stage_model') if self.model_bundle else None
         if stage_model is not None and sample is not None:
             import pandas as pd
-            model_input = pd.DataFrame([sample], columns=self.model_bundle['feature_names'])
-            prediction = stage_model.predict(model_input)[0]
+            model_input = pd.DataFrame(list(self.history), columns=self.model_bundle['feature_names'])
+            predictions = stage_model.predict(model_input)
             if self.model_bundle.get('model_kind') == 'xgboost':
-                stage = self.model_bundle['stage_labels'][int(prediction)]
+                stages = [self.model_bundle['stage_labels'][int(value)] for value in predictions]
             else:
-                stage = str(prediction)
+                stages = [str(value) for value in predictions]
+            stage = Counter(stages).most_common(1)[0][0]
         elif self.model_bundle and len(self.model_bundle.get('stage_labels', [])) == 1:
             stage = self.model_bundle['stage_labels'][0]
         has_stage_model = False
+        raw_stage = stage
+        stage = self.track_cycle(stage, time.monotonic())
         if self.model_bundle:
             has_stage_model = (stage_model is not None
                                or len(self.model_bundle.get('stage_labels', [])) == 1)
         if self.model_bundle and self.history and has_stage_model:
-            detector = self.model_bundle['anomaly_models'].get(stage)
+            detector = self.model_bundle.get('anomaly_models', {}).get(raw_stage)
             if detector is not None:
                 detector_input = [[self.history[-1][name] for name in FEATURES]]
                 anomaly_score = float(detector.decision_function(detector_input)[0])
-                if stage != self.last_stage:
+                if raw_stage != self.last_stage:
                     self.anomaly_streak = 0
-                    self.last_stage = stage
+                    self.last_stage = raw_stage
                 if detector.predict(detector_input)[0] < 0:
                     self.anomaly_streak += 1
                 else:
                     self.anomaly_streak = 0
                 anomaly_status = 'anomaly' if self.anomaly_streak >= 3 else ('suspected' if self.anomaly_streak else 'normal')
                 if anomaly_status == 'anomaly':
-                    anomaly_alert = f'Unusual {self.appliance_type} reading during {stage}'
+                    anomaly_alert = f'Unusual {self.appliance_type} reading during {raw_stage}'
             else:
                 anomaly_status = 'not trained for this stage'
         self.sequence += 1
-        alerts = [f'{name}: {self.errors.get(name, "stale readings")}'
+        alerts = [f'{SENSOR_NAMES[name]} unavailable'
                   for name, health in status.items() if health == 'unavailable']
         if anomaly_alert:
             alerts.append(anomaly_alert)
+        basic_alerts = self.basic_anomalies(stage, readings, status, time.monotonic())
+        alerts.extend(basic_alerts)
+        if basic_alerts and anomaly_status in ('not trained', 'not trained for this stage', 'warming up', 'normal'):
+            anomaly_status = 'anomaly'
         return {'device_id': 'anyappliance_01',
                 'appliance_type': self.appliance_type,
                 'display_name': profile(self.appliance_type)['display_name'],
                 'timestamp': utc(), 'sequence': self.sequence,
                 'readings': readings, 'sensor_status': status,
-                'activity_state': stage, 'manual_label': self.label,
+                'activity_state': stage, 'raw_activity_state': raw_stage, 'manual_label': self.label,
                 'anomaly_status': anomaly_status, 'anomaly_score': anomaly_score,
                 'model_status': self.model_status(), 'alerts': alerts,
                 'session': self.session_id,
@@ -412,6 +521,8 @@ def main():
     parser.add_argument('--appliance', choices=sorted(PROFILES), default='washer')
     parser.add_argument('--mic', default='plughw:CARD=Device,DEV=0')
     parser.add_argument('--bme-address', type=lambda x:int(x,0), default=0x77)
+    parser.add_argument('--reed-pin', type=int, default=17, help='Reed-switch BCM GPIO (default: 17)')
+    parser.add_argument('--invert-door', action='store_true', help='Reverse open and closed door states')
     parser.add_argument('--host', default='0.0.0.0')
     parser.add_argument('--port', type=int, default=8000)
     args = parser.parse_args()
@@ -426,7 +537,8 @@ def main():
     server = ThreadingHTTPServer((args.host,args.port), functools.partial(Handler,runtime=runtime))
     workers = []
     for target, params in [(runtime.logger,()),(runtime.bme,(args.bme_address,)),
-                           (runtime.probe,()),(runtime.imu,()),(runtime.microphone,(args.mic,))]:
+                           (runtime.probe,()),(runtime.imu,()),(runtime.microphone,(args.mic,)),
+                           (runtime.reed_switch,(args.reed_pin,args.invert_door))]:
         t = threading.Thread(target=target,args=params,daemon=True)
         t.start(); workers.append(t)
     print(f'Open http://{args.host}:{args.port} in a browser.\n'
